@@ -34,17 +34,23 @@ namespace Blueprinter
         private bool skipAdditionalAssets;
         private BepInEx.Configuration.ConfigEntry<bool> bundleCacheEnabled;
         private BepInEx.Configuration.ConfigEntry<float> maxCacheSizeGiB;
-
+        private bool monitorErrors;
+        private float errorRate;
         private void Awake()
         {
             Instance = this;
             GameVersion = Application.version;
             fastLoad = Config.Bind("General", "FastLoad", true).Value;
             skipAdditionalAssets = Config.Bind("General", "SkipAdditionalAssets", false).Value;
-            LoadingScreenImageLimit = Config.Bind("Loading Screens", "Max Images Per Mod", 5,
+
+            monitorErrors = Config.Bind("Error Monitoring", "Enabled", true).Value;
+            errorRate = Config.Bind("Error Monitoring", "Errors Per Frame", 1f).Value;
+
+            LoadingScreenImageLimit = Config.Bind("Preferences", "Max Images Per Mod", 5,
                 "Maximum number of loading screen images each mod can add. Set 0 to disable mod-added loading screens.").Value;
-            HintLimit = Config.Bind("Hints", "Max Hints Per Mod", 20,
+            HintLimit = Config.Bind("Preferences", "Max Hints Per Mod", 20,
                 "Maximum number of hints each mod can add. Set 0 to disable mod-added hints.").Value;
+
             bundleCacheEnabled = Config.Bind("Bundle Cache", "Enabled", true,
                 "Cache loaded asset bundles into LZ4 format on disk for faster subsequent startups " +
                 "(original mods are not modified).");
@@ -52,6 +58,17 @@ namespace Blueprinter
                 "Maximum bundle cache size in GiB, older/unused entries are removed first. " +
                 "(Set 0 for unlimited)\n\nCache folder is at Nuclear Option\\BepInEx\\Blueprinter_Cache and " +
                 "can be safely manually deleted at any time too.");
+
+
+            if (monitorErrors)
+            {
+                if (errorRate <= 0f)
+                    errorRate = 0f;
+
+                var monitor = gameObject.AddComponent<ErrorFloodMonitor>();
+                monitor.ErrorsPerFrame = errorRate;
+            }
+
             BundleCache.Configure(bundleCacheEnabled, maxCacheSizeGiB);
             GameObject mgr = Chainloader.ManagerObject;
             if (mgr != null)
