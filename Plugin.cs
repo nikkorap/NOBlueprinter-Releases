@@ -7,10 +7,16 @@ using BepInEx;
 using BepInEx.Bootstrap;
 using BepInEx.Logging;
 using HarmonyLib;
+using NuclearOption;
+using NuclearOption.BuildScripts;
+using NuclearOption.DedicatedServer;
 using NuclearOption.Networking;
+using NuclearOption.PhysicalHUD;
 using NuclearOption.SavedMission;
+using NuclearOption.SceneLoading;
 using UnityEngine;
 using UnityEngine.AddressableAssets;
+using UnityEngine.SceneManagement;
 
 namespace Blueprinter
 {
@@ -23,6 +29,7 @@ namespace Blueprinter
         internal static int LoadingScreenImageLimit { get; private set; } = 3;
         internal static int HintLimit { get; private set; } = 3;
         public string GameVersion;
+        internal static bool IsServerStartup => GameManager.IsHeadless || DedicatedServerManager.AutoRun || CommandLineArgParser.ForceSteamServerInit;
         private bool fastLoad;
         private bool skipAdditionalAssets;
         private BepInEx.Configuration.ConfigEntry<bool> bundleCacheEnabled;
@@ -71,45 +78,34 @@ namespace Blueprinter
             }
         }
 
-        private async Task<GameObject> LoadAdditionalAssets()
+        private async Task<bool> LoadAdditionalAssets()
         {
-            GameObject rewired = null;
             try
             {
-                while (NetworkManagerNuclearOption.i == null)
-                    await Task.Delay(10);
-
-                await ResourcesAsyncLoader.LoadPrefab("Rewired", destroyCancellationToken, go => rewired = go);
-                if (rewired == null)
-                {
-                    Log.LogWarning("[Plugin] Could not load Rewired");
-                    return null;
-                }
-
                 var missionKey = MissionGroup.Default.First();
-                if (!missionKey.TryLoad(out var mission, out var error))
+                if (!MissionSaveLoad.TryLoad(missionKey, out var mission, out var error))
                 {
                     Log.LogWarning($"[Plugin] Could not load mission {error}");
-                    DestroyImmediate(rewired);
-                    return null;
+                    return false;
                 }
 
                 MissionManager.SetMission(mission, false);
-                await NetworkManagerNuclearOption.i.StartHostAsync(new HostOptions(SocketType.Offline, GameState.SinglePlayer, mission.MapKey));
-                return rewired;
+                var network = NetworkManagerNuclearOption.i;
+                await network.StartHostAsync(new HostOptions(SocketType.Offline, GameState.SinglePlayer, mission.MapKey));
+                if (network.Server.Active && network.Server.LocalPlayer?.SceneIsReady == true)
+                    return true;
+
+                Log.LogWarning("[Plugin] Temporary mission did not finish loading");
             }
             catch (Exception ex)
             {
-                if (rewired != null)
-                    DestroyImmediate(rewired);
-
                 Log.LogWarning("[Plugin] Additional asset setup failed");
                 Log.LogWarning(ex);
-                return null;
             }
+            return false;
         }
 
-        private async Task<bool> StopAdditionalAssets(GameObject rewired)
+        private async Task<bool> StopAdditionalAssets()
         {
             try
             {
@@ -122,16 +118,10 @@ namespace Blueprinter
                 Log.LogError(ex);
                 return false;
             }
-            finally
-            {
-                if (rewired != null)
-                    DestroyImmediate(rewired);
-            }
         }
 
         public IEnumerator RunRoutine(Encyclopedia encyclopedia)
         {
-            Api.SetState(Api.State.LoadingBundles);
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
             var completed = false;
             var gameAssetNameIndexStarted = false;
@@ -140,6 +130,7 @@ namespace Blueprinter
             string startupFailure = null;
             try
             {
+                Api.SetState(Api.State.LoadingBundles);
                 GameAssetNameIndex.Start();
                 gameAssetNameIndexStarted = true;
                 bundleRegistry = new BundleRegistry();
@@ -290,20 +281,27 @@ namespace Blueprinter
                         yield return patchEnum.Current;
                 }
                 
-                if (runner.DeferredPatches.Count > 0 && !skipAdditionalAssets && GameManager.IsHeadless)
+                if (runner.DeferredPatches.Count > 0 && !skipAdditionalAssets && IsServerStartup)
                     Log.LogWarning("Skipping additional asset loading, not yet supported on dedicated servers. " +
                                    $"({runner.DeferredPatches.Count} deferred patch groups)");
                 
-                if (runner.DeferredPatches.Count > 0 && !skipAdditionalAssets && !GameManager.IsHeadless)
+                if (runner.DeferredPatches.Count > 0 && !skipAdditionalAssets && !IsServerStartup)
                 {
                     Log.LogInfo("[Plugin] Loading additional assets");
                     if (loadingScreen != null)
                         loadingScreen.Status = "Loading additional assets";
 
+                    var network = NetworkManagerNuclearOption.i;
+                    if (network.Server.Active || network.Client.Active)
+                    {
+                        Log.LogError("[Plugin] Cannot load additional assets while a network session is active");
+                        yield break;
+                    }
+
                     var loadTask = LoadAdditionalAssets();
                     yield return new WaitUntil(() => loadTask.IsCompleted);
 
-                    GameObject rewired = loadTask.Result;
+                    bool missionLoaded = loadTask.Result;
                     if (loadingScreen != null)
                     {
                         loadingScreen.Status = "Applying patches";
@@ -313,9 +311,9 @@ namespace Blueprinter
 
                     Exception retryException = null;
                     GameAssetNameIndex.Clear();
-                    var retryEnum = runner.RetryDeferredPatchesCoroutine();
+                    var retryEnum = missionLoaded ? runner.RetryDeferredPatchesCoroutine() : null;
 
-                    while (true)
+                    while (retryEnum != null)
                     {
                         bool moveNext;
                         try
@@ -335,17 +333,33 @@ namespace Blueprinter
                             yield return retryEnum.Current;
                     }
 
-                    if (rewired != null)
+                    if (network.stopping)
                     {
-                        if (SceneSingleton<GameplayUI>.i != null)
+                        yield return new WaitUntil(() => !network.stopping);
+                    }
+                    else if (network.Server.Active || network.Client.Active)
+                    {
+                        if (missionLoaded && SceneSingleton<GameplayUI>.i != null)
                             SceneSingleton<GameplayUI>.i.ResumeGame();
 
-                        var stopTask = StopAdditionalAssets(rewired);
+                        var stopTask = StopAdditionalAssets();
                         yield return new WaitUntil(() => stopTask.IsCompleted);
 
                         if (!stopTask.Result)
                             yield break;
                     }
+
+                    var scene = SceneManager.GetActiveScene();
+                    var menu = MapLoader.i.MainMenu;
+                    if (network.Server.Active || network.Client.Active ||
+                        (!string.Equals(scene.name, menu, StringComparison.OrdinalIgnoreCase) && scene.path != menu))
+                    {
+                        Log.LogError("[Plugin] Temporary mission did not return to the main menu");
+                        yield break;
+                    }
+                    if (!missionLoaded)
+                        MissionManager.SetNullMission();
+                    GameAssetNameIndex.Clear();
 
                     if (retryException != null)
                     {
@@ -374,6 +388,15 @@ namespace Blueprinter
                 {
                     runner.ApplyAllOps(encyclopedia);
                     RegisterLiveries(bundleRegistry.Bundles);
+
+                    // Server startup runs before the vanilla atlas is generated.
+                    if (!IsServerStartup && GameManager.ShowEffects && bundleRegistry.Bundles.Count > 0)
+                    {
+                        var previousAtlas = PhysicalHUDMarkerAtlas.TextureArray;
+                        PhysicalHUDMarkerAtlas.Generate();
+                        if (previousAtlas != null && previousAtlas != PhysicalHUDMarkerAtlas.TextureArray)
+                            Destroy(previousAtlas);
+                    }
                 }
                 catch (Exception ex)
                 {
