@@ -20,15 +20,34 @@ namespace Blueprinter
             var current = target;
             for (int i = 0; i < path.Count - 1; i++)
             {
-                current = GetSegmentValue(current, path[i]);
+                var segment = path[i];
+                segment.Owner = current;
+                path[i] = segment;
+                current = GetSegmentValue(current, segment);
                 if (current == null)
                     return false;
             }
 
-            var lastSeg = path[path.Count - 1];
+            if (!TrySetSegmentValue(current, path[path.Count - 1], asset))
+                return false;
+
+            for (int i = path.Count - 2; i >= 0 && current.GetType().IsValueType; i--)
+            {
+                var segment = path[i];
+                if (!TrySetSegmentValue(segment.Owner, segment, current))
+                    return false;
+
+                current = segment.Owner;
+            }
+
+            return true;
+        }
+
+        private static bool TrySetSegmentValue(object current, Segment lastSeg, object asset)
+        {
             if (lastSeg.Index.HasValue)
             {
-                if (current is not IList list)
+                if (current is not IList list || list.IsReadOnly)
                     return false;
 
                 int idx = lastSeg.Index.Value;
@@ -43,6 +62,9 @@ namespace Blueprinter
             var prop = t.Property(lastSeg.Name);
             if (prop.PropertyExists())
             {
+                if (!AccessTools.Property(current.GetType(), lastSeg.Name).CanWrite)
+                    return false;
+
                 prop.SetValue(asset);
                 return true;
             }
@@ -57,6 +79,7 @@ namespace Blueprinter
 
         private struct Segment
         {
+            public object Owner;
             public string Name;
             public int? Index;
         }
