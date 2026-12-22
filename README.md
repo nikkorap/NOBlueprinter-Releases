@@ -18,4 +18,18 @@ Blueprinter scans `BepInEx/plugins` and its subfolders on game start.
 
 ## Configuration
 
-- `FastLoad`: Loads every `.nobp` file directly without checking for duplicate or conflicting mod versions. Only enable this when you don't have duplicate versions of any mod installed.
+- `General`
+  - `FastLoad`: Loads `.nobp` files directly without checking for duplicate or conflicting mod versions.
+  - `SkipAdditionalAssets`: Skips loading additional game assets in other scenes when a patch fails.
+
+- `Error Monitoring`
+  - `Enabled`: Warns of excessive Unity errors that may indicate broken or incompatible mods.
+  - `Errors Per Frame`: Average number of errors per frame over 5 seconds required to trigger a warning.
+
+- `Preferences`
+  - `Max Images Per Mod`: Maximum number of loading screen images each mod can add.
+  - `Max Hints Per Mod`: Maximum number of hints each mod can add.
+
+- `Bundle Cache`
+  - `Enabled`: Caches asset bundles in LZ4 format for faster subsequent startups. Original mod files are not modified.
+  - `Max Size GiB`: Maximum bundle cache size in GiB. Set to 0 for unlimited cache size

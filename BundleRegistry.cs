@@ -35,6 +35,20 @@ namespace Blueprinter
             public PatchManifest manifest;
         }
 
+        
+        public IEnumerator PrepareCacheCoroutine()
+        {
+            if (!BundleCache.Enabled)
+                yield break;
+
+            BundleCache.PrepareCaching();
+            foreach (var candidate in GetCandidates())
+            {
+                var prepare = BundleCache.PrepareCandidate(candidate.source, candidate.assembly, candidate.resourceName);
+                while (prepare.MoveNext())
+                    yield return prepare.Current;
+            }
+        }
 
         public void FastLoad()
         {
@@ -44,18 +58,26 @@ namespace Blueprinter
             {
                 foreach (var candidate in GetCandidates())
                 {
-                    bundle = LoadCandidate(candidate);
+                    if (BundleCache.TryGetPreparedPath(candidate.source, out var cachedPath))
+                        bundle = AssetBundle.LoadFromFile(cachedPath);
+                    else
+                        bundle = LoadCandidate(candidate);
                     if (bundle == null)
                     {
-                        Plugin.Log.LogError($"[BundleRegistry] Could not load {candidate.source}");
-                        return;
+                        var name = candidate.assembly == null ? Path.GetFileName(candidate.source) : candidate.resourceName;
+                        throw new InvalidOperationException(
+                            $"Could not load \"{name}\"\n" +
+                            "Another version of the same mod may already be loaded.\n" +
+                            "Check Player.Log for details.");
                     }
 
                     var manifest = LoadManifest(bundle, candidate.source);
                     if (manifest == null)
                     {
-                        Plugin.Log.LogError($"[BundleRegistry] Fast load failed {candidate.source}");
-                        return;
+                        var name = candidate.assembly == null ? Path.GetFileName(candidate.source) : candidate.resourceName;
+                        throw new InvalidOperationException(
+                            $"Could not read the manifest from \"{name}\"\n" +
+                            "Check Player.Log for details.");
                     }
 
                     var loadedBundle = new LoadedBundle
@@ -260,9 +282,9 @@ namespace Blueprinter
                 return null;
             }
 
-            if (manifest.schemaVersion > 3)
+            if (manifest.schemaVersion > 4)
             {
-                Plugin.Log.LogWarning($"[BundleRegistry] Unsupported manifest schema {manifest.schemaVersion} in {source}; runtime supports up to 3");
+                Plugin.Log.LogWarning($"[BundleRegistry] Unsupported manifest schema {manifest.schemaVersion} in {source}; runtime supports up to 4");
                 return null;
             }
 
@@ -295,6 +317,27 @@ namespace Blueprinter
         private static AssetBundle LoadCandidate(BundleCandidate candidate)
         {
             AssetBundle bundle;
+            if (BundleCache.TryGetPreparedPath(candidate.source, out var cachedPath))
+            {
+                try
+                {
+                    bundle = AssetBundle.LoadFromFile(cachedPath);
+                }
+                catch (Exception ex)
+                {
+                    bundle = null;
+                    Plugin.Log.LogWarning($"[BundleRegistry] Cached load failed for {candidate.source}: {ex.Message}");
+                }
+                
+                if (bundle != null)
+                {
+                    return bundle;
+                }
+
+                BundleCache.RejectPreparedPath(candidate.source, cachedPath);
+                Plugin.Log.LogWarning($"[BundleRegistry] Falling back to original {candidate.source}");
+            }
+
             if (candidate.assembly == null)
             {
                 bundle = AssetBundle.LoadFromFile(candidate.source);
@@ -310,7 +353,9 @@ namespace Blueprinter
 
                 using var memory = new MemoryStream();
                 stream.CopyTo(memory);
-                bundle = AssetBundle.LoadFromMemory(memory.ToArray());
+                var bytes = memory.ToArray();
+
+                bundle = AssetBundle.LoadFromMemory(bytes);
             }
 
             return bundle;
