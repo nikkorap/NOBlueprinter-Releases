@@ -392,6 +392,17 @@ namespace Blueprinter
                     return true;
                 }
 
+                if (bundleTargetObject is Material targetMaterial && memberPath == "shader" && gameAsset is Shader resolvedShader)
+                {
+                    if (targetMaterial.shader == resolvedShader) return true;
+                    int queue = targetMaterial.rawRenderQueue;
+                    string renderType = targetMaterial.GetTag("RenderType", false, "");
+                    targetMaterial.shader = resolvedShader;
+                    if (queue >= 0) targetMaterial.renderQueue = queue;
+                    if (renderType == "Transparent" || renderType == "TransparentCutout") targetMaterial.SetOverrideTag("RenderType", renderType);
+                    return true;
+                }
+
                 // Default behaviour: assign the resolved GameAsset directly.
                 if (!MemberPathSetter.TryApply(bundleTargetObject, memberPath, gameAsset))
                 {
