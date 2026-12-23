@@ -1,13 +1,11 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
 using BepInEx;
 using BepInEx.Bootstrap;
 using BepInEx.Logging;
 using HarmonyLib;
-using NuclearOption;
 using NuclearOption.BuildScripts;
 using NuclearOption.DedicatedServer;
 using NuclearOption.Networking;
@@ -462,6 +460,11 @@ namespace Blueprinter
                 finally
                 {
                     Api.SetState(completed && cleanupCompleted ? Api.State.Ready : Api.State.Failed);
+                }
+                if (!MusicManager.i.IsPlaying())
+                {
+                    Log.LogDebug("[Plugin] Restarting menu music");
+                    MusicManager.i.PlayMenuMusic();
                 }
             }
         }
