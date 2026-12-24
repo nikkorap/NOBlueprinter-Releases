@@ -178,6 +178,7 @@ namespace Blueprinter
         public void ApplyAllOps(Encyclopedia encyclopedia)
         {
             EncyclopediaLoader.Load(encyclopedia, bundles.Bundles);
+            OpReplaceUnitPrefabHandler.ApplyAll(bundles.Bundles);
 
             foreach (var loadedBundle in bundles.Bundles)
             {
@@ -190,7 +191,7 @@ namespace Blueprinter
 
                 foreach (var op in ops)
                 {
-                    if (op?.opId != EncyclopediaLoader.OpId)
+                    if (op?.opId != EncyclopediaLoader.OpId && op?.opId != OpReplaceUnitPrefabHandler.OpId)
                         ApplySingleOp(loadedBundle, manifest, op);
 
                     progress[loadedBundle].Current++;
